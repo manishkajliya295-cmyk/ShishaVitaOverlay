@@ -7,7 +7,11 @@ import android.app.Service
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -23,6 +27,9 @@ class FloatingCharacterService : Service() {
     private lateinit var params: WindowManager.LayoutParams
     private var isTouchThroughLocked = true
     private var isDancing = false
+
+    private var aiVoice: AiVoiceManager? = null
+    private var speechRecognizer: SpeechRecognizer? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -40,9 +47,64 @@ class FloatingCharacterService : Service() {
 
         val charType = intent?.getStringExtra("CHARACTER") ?: "shisha"
         isDancing = intent?.getBooleanExtra("DANCE", false) ?: false
+
+        if (aiVoice == null) {
+            aiVoice = AiVoiceManager(this) { isTalking ->
+                physicsView?.isTalking = isTalking
+            }
+        }
+        aiVoice?.activeCharacter = charType
+        aiVoice?.isAutoHostEnabled = true
+
         startForegroundNotification()
         showFloatingCharacter(charType)
+        startListeningLoop()
+
+        val greet = if (charType == "vita") {
+            "नमस्ते मनीष भाई! विता जी लाइव पर तैयार है।"
+        } else {
+            "हेलो मनीष भाई! शीशा जी लाइव पर तैयार है।"
+        }
+        aiVoice?.speak(greet)
+
         return START_STICKY
+    }
+
+    private fun startListeningLoop() {
+        try {
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+            speechRecognizer?.destroy()
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) { restartListening() }
+                    override fun onResults(results: Bundle?) {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        if (!matches.isNullOrEmpty()) {
+                            aiVoice?.handleUserCommand(matches[0])
+                        }
+                        restartListening()
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+            restartListening()
+        } catch (_: Exception) {}
+    }
+
+    private fun restartListening() {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            }
+            speechRecognizer?.startListening(intent)
+        } catch (_: Exception) {}
     }
 
     private fun startForegroundNotification() {
@@ -75,15 +137,9 @@ class FloatingCharacterService : Service() {
         val lockLabel = if (isTouchThroughLocked) "Move / Resize (खिसकाएं)" else "Lock Game Touch (लॉक करें)"
         val danceLabel = if (isDancing) "Stop Dance (शांत करें)" else "Dance Mode (नचाएं)"
 
-        val statusText = if (isTouchThroughLocked) {
-            "गेम बटन चालू हैं • खिसकाने के लिए Move दबाएं"
-        } else {
-            "अब उंगली से खींचें या ज़ूम करें • फिर Lock दबाएं"
-        }
-
         val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("शीशा जी & विता जी लाइव")
-            .setContentText(statusText)
+            .setContentTitle("शीशा जी & विता जी AI लाइव")
+            .setContentText("गेम बटन चालू हैं • बोलकर बुलाएं या Dance दबाएं")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .addAction(android.R.drawable.ic_menu_crop, lockLabel, pendingLock)
             .addAction(android.R.drawable.ic_media_ff, danceLabel, pendingDance)
@@ -194,6 +250,8 @@ class FloatingCharacterService : Service() {
     }
 
     override fun onDestroy() {
+        speechRecognizer?.destroy()
+        aiVoice?.shutdown()
         removeCharacter()
         super.onDestroy()
     }
