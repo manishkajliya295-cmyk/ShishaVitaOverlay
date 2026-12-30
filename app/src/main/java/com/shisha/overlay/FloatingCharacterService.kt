@@ -19,16 +19,27 @@ class FloatingCharacterService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var containerView: FrameLayout? = null
+    private var physicsView: CharacterPhysicsView? = null
     private lateinit var params: WindowManager.LayoutParams
-    private var isTouchThroughLocked = false
+    private var isTouchThroughLocked = true
+    private var isDancing = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "ACTION_TOGGLE_LOCK") {
-            toggleTouchThrough()
-            return START_STICKY
+        when (intent?.action) {
+            "ACTION_TOGGLE_LOCK" -> {
+                toggleTouchThrough()
+                return START_STICKY
+            }
+            "ACTION_TOGGLE_DANCE" -> {
+                isDancing = !isDancing
+                physicsView?.isDancing = isDancing
+                startForegroundNotification()
+                return START_STICKY
+            }
         }
 
         val charType = intent?.getStringExtra("CHARACTER") ?: "shisha"
+        isDancing = intent?.getBooleanExtra("DANCE", false) ?: false
         startForegroundNotification()
         showFloatingCharacter(charType)
         return START_STICKY
@@ -45,25 +56,37 @@ class FloatingCharacterService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
 
-        val toggleIntent = Intent(this, FloatingCharacterService::class.java).apply {
+        val toggleLockIntent = Intent(this, FloatingCharacterService::class.java).apply {
             action = "ACTION_TOGGLE_LOCK"
         }
-        val pendingToggle = PendingIntent.getService(
-            this, 0, toggleIntent,
+        val pendingLock = PendingIntent.getService(
+            this, 0, toggleLockIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val toggleDanceIntent = Intent(this, FloatingCharacterService::class.java).apply {
+            action = "ACTION_TOGGLE_DANCE"
+        }
+        val pendingDance = PendingIntent.getService(
+            this, 1, toggleDanceIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val lockLabel = if (isTouchThroughLocked) "Move / Resize (खिसकाएं)" else "Lock Game Touch (लॉक करें)"
+        val danceLabel = if (isDancing) "Stop Dance (शांत करें)" else "Dance Mode (नचाएं)"
+
         val statusText = if (isTouchThroughLocked) {
-            "गेम मोड लॉक है (अनलॉक करने के लिए टैप करें)"
+            "गेम बटन चालू हैं • खिसकाने के लिए Move दबाएं"
         } else {
-            "कैरेक्टर को खींचें या ज़ूम करें (गेम बटन के लिए लॉक करें)"
+            "अब उंगली से खींचें या ज़ूम करें • फिर Lock दबाएं"
         }
 
         val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("शीशा जी / विता जी लाइव")
+            .setContentTitle("शीशा जी & विता जी लाइव")
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .addAction(android.R.drawable.ic_lock_lock, "Lock / Unlock Touch", pendingToggle)
+            .addAction(android.R.drawable.ic_menu_crop, lockLabel, pendingLock)
+            .addAction(android.R.drawable.ic_media_ff, danceLabel, pendingDance)
             .build()
 
         startForeground(101, notification)
@@ -73,8 +96,10 @@ class FloatingCharacterService : Service() {
         removeCharacter()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
-        val resId = if (charType == "vita") R.drawable.char_red else R.drawable.char_white
-        val physicsView = CharacterPhysicsView(this, resId)
+        val resId = if (charType == "vita") R.drawable.char_white else R.drawable.char_red
+        physicsView = CharacterPhysicsView(this, resId).apply {
+            this.isDancing = this@FloatingCharacterService.isDancing
+        }
 
         containerView = FrameLayout(this).apply {
             addView(physicsView)
@@ -86,11 +111,17 @@ class FloatingCharacterService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val initialFlags = if (isTouchThroughLocked) {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+
         params = WindowManager.LayoutParams(
             360,
             640,
             layoutFlag,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            initialFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -159,6 +190,7 @@ class FloatingCharacterService : Service() {
             if (it.isAttachedToWindow) windowManager.removeView(it)
         }
         containerView = null
+        physicsView = null
     }
 
     override fun onDestroy() {
